@@ -33,14 +33,17 @@
   /* ---------------- storage ---------------- */
   const KEY = 'kovertlab.v1';
   const defaults = () => ({
-    settings: { engine: 'cloud', preset: 'openrouter', baseUrl: PRESETS[0].url, apiKey: '', model: PRESETS[0].model, deviceModel: DEVICE_MODELS[0][0], system: DEFAULT_PROMPT, temp: 0.2, maxTok: 4096, ctxChars: 60000 },
+    settings: { engine: 'cloud', preset: 'openrouter', baseUrl: PRESETS[0].url, apiKey: '', model: '__auto__', autoFree: false, models: [], modelsFor: '', deviceModel: DEVICE_MODELS[0][0], system: DEFAULT_PROMPT, temp: 0.2, maxTok: 4096, ctxChars: 60000 },
     chats: [], current: null
   });
   let S;
   try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || '{}')); S.settings = Object.assign(defaults().settings, S.settings); }
   catch { S = defaults(); }
   let saveT;
-  const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full: export and delete old chats'); } }, 250); };
+  const flush = () => { clearTimeout(saveT); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full: export and delete old chats'); } };
+  const save = () => { clearTimeout(saveT); saveT = setTimeout(flush, 250); };
+  addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
   const toast = (t) => { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2400); };
 
@@ -121,7 +124,7 @@
       return `<div class="msg user" data-i="${i}">${att}${esc(m.display ?? m.content)}</div>`;
     }
     if (m.role === 'error') return `<div class="msg err">${esc(m.content)}</div>`;
-    return `<div class="msg ai" data-i="${i}"><div class="who">${esc(m.model || 'AI')}<button data-act="copy">Copy</button><button data-act="retry">Retry</button></div><div class="md">${md(m.content)}</div></div>`;
+    return `<div class="msg ai" data-i="${i}"><div class="who"><span class="mname">${esc(m.model || 'AI')}</span>${m.auto ? '<span class="sw">⚡ auto</span>' : ''}<button data-act="copy">Copy</button><button data-act="retry">Retry</button></div>${m.note ? `<div class="switched">Switched: ${esc(m.note)}</div>` : ''}<div class="md">${md(m.content)}</div></div>`;
   }
   $('#msgs').onclick = async e => {
     const b = e.target.closest('.who button'); if (!b) return;
@@ -180,8 +183,9 @@
 
   async function run(c) {
     const msgs = buildMessages(c);
-    const modelName = S.settings.engine === 'device' ? S.settings.deviceModel.replace(/-q\d.*$/, '') : S.settings.model;
-    const ai = { role: 'assistant', content: '', model: modelName };
+    const auto = S.settings.engine === 'cloud' && S.settings.model === AUTO;
+    const modelName = S.settings.engine === 'device' ? S.settings.deviceModel.replace(/-q\d.*$/, '') : auto ? 'Auto' : S.settings.model;
+    const ai = { role: 'assistant', content: '', model: modelName, auto };
     c.messages.push(ai);
     const box = $('#msgs');
     box.insertAdjacentHTML('beforeend', msgHTML(ai, c.messages.length - 1));
@@ -193,7 +197,12 @@
     const onDelta = d => { ai.content += d; if (!raf) raf = requestAnimationFrame(paint); };
     try {
       if (S.settings.engine === 'device') await runDevice(msgs, onDelta);
-      else await runCloud(msgs, onDelta);
+      else if (!auto) await runCloud(msgs, onDelta, S.settings.model);
+      else await runAuto(msgs, onDelta, {
+        onModel: id => { ai.model = id; const n = el.parentElement.querySelector('.mname'); if (n) n.textContent = id; },
+        onReset: () => { ai.content = ''; el.innerHTML = ''; },
+        onNote: t => { ai.note = t; }
+      });
     } catch (e) {
       if (e.name !== 'AbortError') { c.messages.push({ role: 'error', content: friendlyErr(e) }); }
     } finally {
@@ -205,6 +214,7 @@
   function stop() { if (abortCtl) abortCtl.abort(); if (engine) try { engine.interruptGenerate(); } catch { } }
   function friendlyErr(e) {
     const m = String(e.message || e);
+    if (e.status === 402 || /insufficient credits|requires more credits/i.test(m)) return 'Out of credits on this model. Switch the model to ⚡ Auto in Settings and it will fall back to models you can still use, including free ones. ' + m;
     if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Could not reach the endpoint. Check the base URL, your connection, and that the provider allows browser (CORS) requests. ' + m;
     return m;
   }
@@ -217,13 +227,14 @@
     return h;
   }
   const base = () => S.settings.baseUrl.replace(/\/+$/, '');
-  async function runCloud(messages, onDelta) {
+  const httpErr = (status, text) => { const e = new Error(`HTTP ${status}: ${String(text).slice(0, 400)}`); e.status = status; return e; };
+  async function runCloud(messages, onDelta, model) {
     abortCtl = new AbortController();
     const r = await fetch(base() + '/chat/completions', {
       method: 'POST', headers: headers(), signal: abortCtl.signal,
-      body: JSON.stringify({ model: S.settings.model, messages, stream: true, temperature: +S.settings.temp, max_tokens: +S.settings.maxTok })
+      body: JSON.stringify({ model, messages, stream: true, temperature: +S.settings.temp, max_tokens: +S.settings.maxTok })
     });
-    if (!r.ok) { let t = await r.text().catch(() => ''); try { t = JSON.parse(t).error?.message || t; } catch { } throw new Error(`HTTP ${r.status}: ${t.slice(0, 400)}`); }
+    if (!r.ok) { let t = await r.text().catch(() => ''); try { t = JSON.parse(t).error?.message || t; } catch { } throw httpErr(r.status, t); }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '', inThink = false;
     for (;;) {
@@ -237,7 +248,7 @@
         const data = line.slice(5).trim();
         if (data === '[DONE]') return;
         let j; try { j = JSON.parse(data); } catch { continue; }
-        if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+        if (j.error) { const e = new Error(j.error.message || JSON.stringify(j.error)); e.status = +j.error.code || +j.error.status || 0; throw e; }
         const d = j.choices?.[0]?.delta || {};
         const reason = d.reasoning || d.reasoning_content;
         if (reason) { if (!inThink) { onDelta('<think>'); inThink = true; } onDelta(reason); }
@@ -245,6 +256,109 @@
       }
     }
     if (inThink) onDelta('</think>');
+  }
+
+
+  /* ---------------- Auto: rank models, fall back on failure ---------------- */
+  const AUTO = '__auto__';
+  const EXCLUDE = /embed|whisper|tts|audio|dall-e|image-gen|imagen|-image\b|image-preview|moderation|guard|rerank|transcri|realtime|search-preview|computer-use|^openrouter\//i;
+  // Rough capability tiers by model family (first match wins). Unknown models are ranked by size.
+  const FAMILIES = [
+    [/claude[^/]*opus|claude-[\d.-]*opus/, 100], [/gpt-5(?![\w.-]*(mini|nano))/, 97], [/claude[^/]*sonnet|claude-[\d.-]*sonnet/, 96],
+    [/gemini[^/]*pro/, 94], [/\bo3\b|o3-pro|\bo4\b/, 92], [/qwen3[^/]*coder/, 91], [/grok-[3-9]/, 90],
+    [/deepseek[^/]*(r1|reasoner|v3|v4|chat)/, 90], [/kimi|moonshot/, 89], [/glm-4\.[5-9]|glm-[5-9]/, 87], [/qwen3|qwq/, 86],
+    [/gpt-4\.1|gpt-4o(?!-mini)/, 85], [/qwen[^/]*coder/, 84], [/gemini[^/]*flash/, 82], [/claude[^/]*haiku/, 82],
+    [/devstral|codestral|mistral-large|magistral|mistral-medium/, 80], [/llama[^/]*(405b|maverick)/, 78], [/gpt-oss/, 78],
+    [/llama[^/]*(70b|scout)/, 74], [/hermes/, 72], [/gemma[^/]*(27b|3)/, 70], [/phi-4/, 66]
+  ];
+  function score(m) {
+    const id = m.id.toLowerCase();
+    let s = 0, fam = false;
+    for (const [re, v] of FAMILIES) if (re.test(id)) { s = v; fam = true; break; }
+    const size = Math.max(0, ...[...id.matchAll(/(\d+(?:\.\d+)?)b(?![a-z])/g)].map(x => +x[1]));
+    if (!fam) s = size ? 50 + Math.min(25, Math.log2(size) * 4) : 55;
+    else if (size) s += size >= 100 ? 2 : size <= 4 ? -12 : size <= 14 ? -6 : 0;
+    if (/(^|[-_/:.])(mini|nano|lite|small|tiny|instant)([-_:.]|$)/.test(id)) s -= 10;
+    if (/coder|codestral|devstral/.test(id)) s += 3;
+    if (/preview|[-_]exp|beta|alpha/.test(id)) s -= 2;
+    if (/thinking|reasoner|-r1/.test(id)) s += 1;
+    if (m.ctx >= 100000) s += 2; else if (m.ctx && m.ctx < 16000) s -= 6;
+    if (m.created) { const age = (Date.now() / 1000 - m.created) / 86400; if (age >= 0 && age < 365) s += 4 * (1 - age / 365); }
+    if (/:free$/.test(id)) s -= 1;
+    return s;
+  }
+  function normModels(j) {
+    const arr = j.data || j.models || (Array.isArray(j) ? j : []);
+    return arr.map(m => {
+      const id = m.id || m.name || m.model; if (!id) return null;
+      const out = m.architecture?.output_modalities;
+      if (out && (!out.includes('text') || out.includes('image') || out.includes('audio'))) return null;
+      if (m.type && !/chat|language|code|text/i.test(m.type)) return null;
+      if (m.active === false) return null;
+      const p = m.pricing || {};
+      const pp = parseFloat(p.prompt ?? p.input), pc = parseFloat(p.completion ?? p.output);
+      return { id, name: m.name && m.name !== id ? m.name : '', ctx: m.context_length || m.context_window || m.top_provider?.context_length || 0, free: /:free$/.test(id) || (pp === 0 && pc === 0), created: m.created || 0 };
+    }).filter(m => m && !EXCLUDE.test(m.id));
+  }
+  const health = () => (S.health = S.health || {});
+  function autoList() {
+    const now = Date.now(), H = health();
+    let list = (S.settings.models || []).map(m => Object.assign({}, m, { score: score(m) }));
+    if (S.settings.autoFree || (H.__credits || 0) > now) { const fr = list.filter(m => m.free); if (fr.length) list = fr; }
+    list.sort((a, b) => b.score - a.score);
+    return list.map(m => Object.assign(m, { cool: (H[m.id]?.until || 0) > now ? H[m.id] : null }));
+  }
+  function classify(e) {
+    const st = e.status || 0, msg = String(e.message || '').toLowerCase();
+    // Content/moderation blocks and bad keys are not availability problems: report them, don't hop models.
+    if (/moderation|flagged|content policy|safety/.test(msg)) return { fatal: true };
+    if (st === 401 || /invalid api key|no auth|unauthorized/.test(msg)) return { fatal: true };
+    if (st === 402 || /credit|insufficient|balance|quota exceeded|payment|billing/.test(msg)) return { kind: 'credits', ms: 30 * 60e3, label: 'out of credits' };
+    if (st === 429 || /rate.?limit|too many requests/.test(msg)) return /per.?day|daily/.test(msg) ? { kind: 'rate', ms: 6 * 3600e3, label: 'daily limit hit' } : { kind: 'rate', ms: 2 * 60e3, label: 'rate limited' };
+    if (/context|too long|maximum.*tokens|token limit/.test(msg)) return { kind: 'context', ms: 0, label: 'prompt too long for it' };
+    if (st === 404 || st === 403 || /not found|does not exist|no endpoints|unavailable|not a valid model|decommissioned|not supported/.test(msg) || (st === 400 && /model/.test(msg))) return { kind: 'gone', ms: 24 * 3600e3, label: 'not available' };
+    return { kind: 'down', ms: 5 * 60e3, label: st ? 'error ' + st : 'no response' };
+  }
+  function markHealth(id, k) {
+    const H = health();
+    if (k.ms) H[id] = { until: Date.now() + k.ms, label: k.label };
+    if (k.kind === 'credits') H.__credits = Date.now() + k.ms;
+    save(); renderAutoOrder();
+  }
+  function markGood(m) {
+    const H = health(); delete H[m.id];
+    if (!m.free) delete H.__credits;
+    save();
+  }
+  const short = id => id.split('/').pop().replace(/:free$/, ' (free)');
+  let autoCurrent = null;
+  async function runAuto(messages, onDelta, hooks = {}) {
+    if (!(S.settings.models || []).length || S.settings.modelsFor !== base()) await fetchModels(true);
+    let cands = autoList().filter(m => !m.cool);
+    if (!cands.length) cands = autoList();
+    cands = cands.slice(0, 6);
+    if (!cands.length) throw new Error('No chat models found for this provider. Check your key, then tap Fetch model list.');
+    const notes = []; let lastErr = null;
+    for (const m of cands) {
+      autoCurrent = m.id; updateStatus(); renderAutoOrder();
+      hooks.onModel && hooks.onModel(m.id);
+      if (notes.length) hooks.onReset && hooks.onReset();
+      try {
+        await runCloud(messages, onDelta, m.id);
+        markGood(m); hooks.onNote && hooks.onNote(notes.join(' · '));
+        return m.id;
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        const k = classify(e);
+        if (k.fatal) throw e;
+        markHealth(m.id, k);
+        notes.push(`${short(m.id)} ${k.label}`);
+        hooks.onNote && hooks.onNote(notes.join(' · '));
+        lastErr = e;
+        toast(`${short(m.id)}: ${k.label}. Switching…`);
+      }
+    }
+    throw new Error(`Auto tried ${cands.length} models and none answered. Last error: ${friendlyErr(lastErr)}`);
   }
 
   /* ---------------- on-device engine (WebLLM / WebGPU) ---------------- */
@@ -277,14 +391,16 @@
   function updateStatus() {
     const el = $('#engineStatus');
     if (S.settings.engine === 'device') { el.textContent = (engine ? '● ' : '○ ') + S.settings.deviceModel.replace(/-q\d.*$/, '') + ' · on device'; el.classList.toggle('ok', !!engine); }
-    else if (ready()) { el.textContent = '● ' + S.settings.model; el.classList.add('ok'); }
+    else if (ready()) { el.textContent = S.settings.model === AUTO ? '⚡ Auto' + (autoCurrent || autoList()[0] ? ' · ' + short(autoCurrent || autoList()[0].id) : '') : '● ' + S.settings.model; el.classList.add('ok'); }
     else { el.textContent = S.settings.model && !S.settings.apiKey ? 'Add your API key in Settings' : 'Tap Settings to pick a model'; el.classList.remove('ok'); }
   }
   function fillSettings() {
     const s = S.settings;
     $('#preset').innerHTML = PRESETS.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
     $('#preset').value = s.preset;
-    $('#baseUrl').value = s.baseUrl; $('#apiKey').value = s.apiKey; $('#model').value = s.model;
+    $('#baseUrl').value = s.baseUrl; $('#apiKey').value = s.apiKey; $('#model').value = s.model === AUTO ? '' : s.model;
+    $('#autoFree').checked = !!s.autoFree;
+    renderModelSelect(); renderAutoOrder();
     $('#deviceModel').innerHTML = DEVICE_MODELS.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
     $('#deviceModel').value = s.deviceModel;
     $('#sysPrompt').value = s.system; $('#temp').value = s.temp; $('#maxTok').value = s.maxTok; $('#ctxChars').value = s.ctxChars;
@@ -303,32 +419,81 @@
   $$('#engineSeg button').forEach(b => b.onclick = () => setEngine(b.dataset.engine));
   $('#preset').onchange = () => {
     const p = PRESETS.find(x => x.id === $('#preset').value);
-    S.settings.preset = p.id; S.settings.baseUrl = p.url; S.settings.model = p.model || '';
-    $('#baseUrl').value = p.url; $('#model').value = S.settings.model; $('#modelList').innerHTML = '';
-    save(); updateStatus();
+    S.settings.preset = p.id; S.settings.baseUrl = p.url; S.settings.model = AUTO; S.settings.models = []; S.settings.modelsFor = '';
+    $('#baseUrl').value = p.url; $('#model').value = ''; $('#modelFilter').value = '';
+    save(); renderModelSelect(); renderAutoOrder(); updateStatus();
   };
   const bindVal = (sel, key, num) => $(sel).addEventListener('input', () => { S.settings[key] = num ? Number($(sel).value) : $(sel).value.trim(); save(); updateStatus(); });
-  bindVal('#baseUrl', 'baseUrl'); bindVal('#apiKey', 'apiKey'); bindVal('#model', 'model');
+  bindVal('#baseUrl', 'baseUrl'); bindVal('#apiKey', 'apiKey');
+  $('#model').addEventListener('input', () => { S.settings.model = $('#model').value.trim() || AUTO; save(); renderModelSelect(); updateStatus(); });
   bindVal('#temp', 'temp', 1); bindVal('#maxTok', 'maxTok', 1); bindVal('#ctxChars', 'ctxChars', 1);
   $('#sysPrompt').addEventListener('input', () => { S.settings.system = $('#sysPrompt').value; save(); });
   $('#btnResetPrompt').onclick = () => { S.settings.system = DEFAULT_PROMPT; $('#sysPrompt').value = DEFAULT_PROMPT; save(); toast('Prompt reset'); };
   $('#deviceModel').onchange = () => { S.settings.deviceModel = $('#deviceModel').value; save(); updateStatus(); };
 
+  async function fetchModels(silent) {
+    const r = await fetch(base() + '/models', { headers: headers() });
+    if (!r.ok) { let t = await r.text().catch(() => ''); try { t = JSON.parse(t).error?.message || t; } catch { } throw httpErr(r.status, t); }
+    const list = normModels(await r.json());
+    S.settings.models = list; S.settings.modelsFor = base(); save();
+    renderModelSelect(); renderAutoOrder(); updateStatus();
+    if (!silent) { const msg = $('#cloudMsg'); msg.className = 'meta ok'; msg.textContent = `${list.length} chat models available (${list.filter(m => m.free).length} free). Pick one below, or leave it on ⚡ Auto.`; }
+    return list;
+  }
   $('#btnFetchModels').onclick = async () => {
     const msg = $('#cloudMsg'); msg.className = 'meta'; msg.textContent = 'Fetching…';
-    try {
-      const r = await fetch(base() + '/models', { headers: headers() });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      const ids = (j.data || j.models || []).map(m => m.id || m.name).filter(Boolean).sort();
-      $('#modelList').innerHTML = ids.map(id => `<option value="${esc(id)}">`).join('');
-      msg.className = 'meta ok'; msg.textContent = `${ids.length} models found. Tap the Model field and start typing to pick one.`;
-    } catch (e) { msg.className = 'meta bad'; msg.textContent = friendlyErr(e); }
+    try { await fetchModels(false); } catch (e) { msg.className = 'meta bad'; msg.textContent = friendlyErr(e); }
   };
+  function renderModelSelect() {
+    const sel = $('#modelSelect'), fl = $('#modelFilter');
+    const all = S.settings.models || [], cur = S.settings.model || AUTO;
+    const q = fl.value.trim().toLowerCase();
+    const match = m => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q);
+    const opt = m => `<option value="${esc(m.id)}">${esc(m.name || m.id)}${m.free && !/free/i.test(m.name || m.id) ? ' · free' : ''}</option>`;
+    let h = `<option value="${AUTO}">⚡ Auto: best available, switches if one fails</option>`;
+    if (all.length) {
+      if (!q) h += `<optgroup label="Top picks">${autoList().slice(0, 12).map(opt).join('')}</optgroup>`;
+      const rest = all.filter(match).sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+      h += `<optgroup label="${q ? 'Matches' : 'All models'} (${rest.length})">${rest.map(opt).join('')}</optgroup>`;
+      if (cur !== AUTO && !rest.some(m => m.id === cur) && (q || !all.some(m => m.id === cur))) h += `<optgroup label="Selected"><option value="${esc(cur)}">${esc(cur)}</option></optgroup>`;
+    } else {
+      if (cur !== AUTO) h += `<option value="${esc(cur)}">${esc(cur)}</option>`;
+      h += `<option value="" disabled>Tap “Fetch model list” to see every model</option>`;
+    }
+    sel.innerHTML = h;
+    sel.value = cur;
+    fl.classList.toggle('hidden', all.length < 15);
+    fl.placeholder = `Search ${all.length} models…`;
+    $('#autoBox').classList.toggle('hidden', cur !== AUTO);
+  }
+  $('#modelSelect').onchange = () => {
+    const v = $('#modelSelect').value; if (!v) return;
+    S.settings.model = v; $('#model').value = v === AUTO ? '' : v;
+    autoCurrent = null; save(); renderModelSelect(); renderAutoOrder(); updateStatus();
+  };
+  let flT; $('#modelFilter').oninput = () => { clearTimeout(flT); flT = setTimeout(renderModelSelect, 150); };
+  function renderAutoOrder() {
+    const box = $('#autoOrder'); if (!box) return;
+    const H = health(), now = Date.now();
+    const credit = (H.__credits || 0) > now;
+    $('#autoNote').innerHTML = (credit ? `<p class="credit">Out of credits, so Auto is using free models until ${new Date(H.__credits).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.</p>` : '') +
+      'Auto uses the top model. If it fails, runs out of credits or hits a rate limit, it switches to the next one and benches the failed model for a while.';
+    if (!(S.settings.models || []).length) { box.innerHTML = '<li class="dim">Tap “Fetch model list” to build the lineup.</li>'; return; }
+    const mins = t => { const m = Math.ceil((t - now) / 60000); return m >= 60 ? Math.round(m / 60) + 'h' : m + 'm'; };
+    box.innerHTML = autoList().slice(0, 8).map(m => `<li class="${m.cool ? 'cool' : ''}${m.id === autoCurrent ? ' cur' : ''}"><span>${esc(m.name || m.id)}</span><small>${m.cool ? esc(m.cool.label) + ' · back in ' + mins(m.cool.until) : m.id === autoCurrent ? 'in use' : m.free ? 'free' : ''}</small></li>`).join('');
+  }
+  $('#autoFree').onchange = () => { S.settings.autoFree = $('#autoFree').checked; save(); renderAutoOrder(); renderModelSelect(); updateStatus(); };
+  $('#btnAutoReset').onclick = () => { S.health = {}; autoCurrent = null; save(); renderAutoOrder(); updateStatus(); toast('Benched models restored'); };
   $('#btnTest').onclick = async () => {
     const msg = $('#cloudMsg'); msg.className = 'meta'; msg.textContent = 'Testing…';
     let out = '';
-    try { await runCloud([{ role: 'user', content: 'Reply with exactly: ready' }], d => out += d); msg.className = 'meta ok'; msg.textContent = 'Works. Model said: ' + out.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim().slice(0, 80); }
+    try {
+      const probe = [{ role: 'user', content: 'Reply with exactly: ready' }];
+      let used = S.settings.model;
+      if (used === AUTO) used = await runAuto(probe, d => out += d, { onReset: () => { out = ''; } });
+      else await runCloud(probe, d => out += d, used);
+      msg.className = 'meta ok'; msg.textContent = `Works${S.settings.model === AUTO ? ' (Auto picked ' + used + ')' : ''}. Model said: ` + out.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim().slice(0, 80);
+    }
     catch (e) { msg.className = 'meta bad'; msg.textContent = friendlyErr(e); }
     finally { abortCtl = null; }
   };

@@ -108,6 +108,25 @@ textarea{resize:vertical;font-size:15px;line-height:1.45}
 .note{font-size:13.5px;color:var(--dim);margin:0 0 12px}
 .bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin:4px 0}
 .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+#modelFilter{margin-bottom:8px}
+.autobox{border:1px solid var(--line);border-radius:12px;padding:12px;margin:-2px 0 12px;background:var(--bg)}
+.autohead{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.autohead .small{min-height:36px;padding:6px 12px;font-size:13.5px}
+#autoOrder{margin:0 0 10px;padding-left:1.5em;font-size:14px}
+#autoOrder li{padding:5px 0;border-bottom:1px solid #1c2025}
+#autoOrder li span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#autoOrder li small{color:var(--dim);font-size:12px}
+#autoOrder li.cur span{color:var(--ok)}
+#autoOrder li.cool{opacity:.55}
+#autoOrder li.cool small{color:var(--warn)}
+#autoOrder li.dim{list-style:none;margin-left:-1.5em;color:var(--dim)}
+.credit{color:var(--warn);font-size:13px;margin:0 0 8px}
+.check{display:flex;align-items:center;gap:10px;color:var(--ink);margin:0;min-height:40px}
+.check input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--acc)}
+details.custom{margin:0 0 6px}
+details.custom summary{font-size:14px;color:var(--dim);padding:6px 0;cursor:pointer}
+.msg.ai .who .sw{color:var(--warn);font-size:12px}
+.msg.ai .switched{font-size:12px;color:var(--warn);margin:-2px 0 6px}
 .foot{text-align:center;color:#59616a;font-size:12.5px;margin-top:26px}
 
 /* analyze */

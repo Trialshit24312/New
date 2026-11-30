@@ -151,15 +151,28 @@
         <label>API key <small>(stored only in this browser)</small>
           <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
         </label>
-        <label>Model
-          <input id="model" list="modelList" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="provider/model-name">
-          <datalist id="modelList"></datalist>
-        </label>
         <div class="ctl">
           <button class="small" id="btnFetchModels">Fetch model list</button>
           <button class="small" id="btnTest">Test</button>
         </div>
         <div class="meta" id="cloudMsg"></div>
+        <label>Model
+          <input id="modelFilter" class="hidden" type="search" placeholder="Search models…" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <select id="modelSelect"></select>
+        </label>
+        <div id="autoBox" class="autobox hidden">
+          <div class="autohead">
+            <strong>Auto lineup</strong>
+            <button class="small" id="btnAutoReset">Reset</button>
+          </div>
+          <p class="note" id="autoNote">Auto uses the top model. If it fails, runs out of credits or hits a rate limit, it switches to the next one and benches the failed model for a while.</p>
+          <ol id="autoOrder"></ol>
+          <label class="check"><input type="checkbox" id="autoFree"> Only use free models</label>
+        </div>
+        <details class="custom">
+          <summary>Type a model ID instead</summary>
+          <input id="model" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="provider/model-name">
+        </details>
       </div>
 
       <div id="deviceBox" class="card hidden">

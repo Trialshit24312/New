@@ -9,7 +9,8 @@ It's a static website with no server and no account. Your chats, settings and AP
 **Chat**
 - Works with any OpenAI-compatible endpoint: OpenRouter, Groq, Together, DeepSeek, Mistral, the Hugging Face router, or your own PC running Ollama or LM Studio.
 - Can also run a small model **on the phone itself** through WebGPU (WebLLM). After the first download it works offline.
-- You pick the model. Type any model ID your provider offers, or tap **Fetch model list**.
+- **Fetch model list** loads every chat model your key can use into a searchable dropdown, with top picks first.
+- **⚡ Auto mode** ranks the models and uses the best one. If a model errors, runs out of credits, hits a rate limit or disappears, Auto switches to the next one mid-request and benches the failed model for a while. Out-of-credit errors switch Auto to free models for 30 minutes. You can also lock Auto to free models only. Content-moderation and bad-key errors are reported to you instead of being retried on another model.
 - Responses stream in, with markdown, code blocks you can copy, and collapsible reasoning for thinking models.
 - The system prompt, temperature, max tokens and context budget are all editable.
 - Chats are saved and searchable. You can export or import them as JSON.
@@ -38,7 +39,7 @@ It's a static website with no server and no account. Your chats, settings and AP
 
 ### Option A: API provider (best quality, easiest)
 1. Make an account with a provider and create an API key. OpenRouter is the easiest because it gives you one key for hundreds of models, including open-weight ones.
-2. In Kovert Lab, open **Settings**, pick the provider, paste your key, then tap **Fetch model list** and choose a model.
+2. In Kovert Lab, open **Settings**, pick the provider, paste your key, then tap **Fetch model list**. Leave the model on **⚡ Auto** or choose one from the dropdown.
 3. Tap **Test**.
 
 Your key stays in this browser only. Export files never include it.
