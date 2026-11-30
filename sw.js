@@ -1,5 +1,5 @@
 /* Kovert Lab service worker — caches the app shell so it opens offline. */
-const CACHE = 'kovertlab-v2';
+const CACHE = 'kovertlab-v3';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 're.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'marked.umd.js', 'purify.min.js'];
 
 self.addEventListener('install', e => {

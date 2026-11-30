@@ -201,7 +201,12 @@
       else await runAuto(msgs, onDelta, {
         onModel: id => { ai.model = id; const n = el.parentElement.querySelector('.mname'); if (n) n.textContent = id; },
         onReset: () => { ai.content = ''; el.innerHTML = ''; },
-        onNote: t => { ai.note = t; }
+        onNote: t => { ai.note = t; },
+        onProgress: t => {
+          let p = el.parentElement.querySelector('.switched');
+          if (!p) { p = document.createElement('div'); p.className = 'switched'; el.before(p); }
+          p.textContent = t; p.style.display = t ? '' : 'none';
+        }
       });
     } catch (e) {
       if (e.name !== 'AbortError') { c.messages.push({ role: 'error', content: friendlyErr(e) }); }
@@ -213,7 +218,10 @@
   }
   function stop() { if (abortCtl) abortCtl.abort(); if (engine) try { engine.interruptGenerate(); } catch { } }
   function friendlyErr(e) {
+    if (e && e.summary) return e.message;
     const m = String(e.message || e);
+    if (/free-models-per-day/i.test(m)) return 'Daily free-model limit reached for your account. Add a little credit or wait until it resets. ' + m;
+    if (/data policy|publication/i.test(m)) return 'Your OpenRouter privacy settings block this model. Open openrouter.ai Settings → Privacy and allow the data policies free models need. ' + m;
     if (e.status === 402 || /insufficient credits|requires more credits/i.test(m)) return 'Out of credits on this model. Switch the model to ⚡ Auto in Settings and it will fall back to models you can still use, including free ones. ' + m;
     if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Could not reach the endpoint. Check the base URL, your connection, and that the provider allows browser (CORS) requests. ' + m;
     return m;
@@ -228,34 +236,50 @@
   }
   const base = () => S.settings.baseUrl.replace(/\/+$/, '');
   const httpErr = (status, text) => { const e = new Error(`HTTP ${status}: ${String(text).slice(0, 400)}`); e.status = status; return e; };
-  async function runCloud(messages, onDelta, model) {
-    abortCtl = new AbortController();
-    const r = await fetch(base() + '/chat/completions', {
-      method: 'POST', headers: headers(), signal: abortCtl.signal,
-      body: JSON.stringify({ model, messages, stream: true, temperature: +S.settings.temp, max_tokens: +S.settings.maxTok })
-    });
-    if (!r.ok) { let t = await r.text().catch(() => ''); try { t = JSON.parse(t).error?.message || t; } catch { } throw httpErr(r.status, t); }
-    const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = '', inThink = false;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') return;
-        let j; try { j = JSON.parse(data); } catch { continue; }
-        if (j.error) { const e = new Error(j.error.message || JSON.stringify(j.error)); e.status = +j.error.code || +j.error.status || 0; throw e; }
-        const d = j.choices?.[0]?.delta || {};
-        const reason = d.reasoning || d.reasoning_content;
-        if (reason) { if (!inThink) { onDelta('<think>'); inThink = true; } onDelta(reason); }
-        if (d.content) { if (inThink) { onDelta('</think>\n'); inThink = false; } onDelta(d.content); }
+  // Streams one chat completion. Gives up if the connection goes silent for IDLE_MS (a stuck provider),
+  // and treats provider error chunks / finish_reason "error" as failures so Auto can move on.
+  const IDLE_MS = 60000;
+  async function runCloud(messages, onDelta, model, maxTok) {
+    const ctl = abortCtl = new AbortController();
+    let timedOut = false, timer;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctl.abort(); }, IDLE_MS); };
+    const wrap = e => { if (timedOut) { const t = new Error('No response for 60 s'); t.status = 0; t.slow = true; return t; } return e; };
+    arm();
+    try {
+      let r;
+      try {
+        r = await fetch(base() + '/chat/completions', {
+          method: 'POST', headers: headers(), signal: ctl.signal,
+          body: JSON.stringify({ model, messages, stream: true, temperature: +S.settings.temp, max_tokens: +(maxTok || S.settings.maxTok) })
+        });
+      } catch (e) { throw wrap(e); }
+      if (!r.ok) { let t = await r.text().catch(() => ''); try { const j = JSON.parse(t); t = j.error?.metadata?.raw ? j.error.message + ' — ' + j.error.metadata.raw : (j.error?.message || t); } catch { } throw httpErr(r.status, t); }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = '', inThink = false;
+      for (;;) {
+        let chunk;
+        try { chunk = await reader.read(); } catch (e) { throw wrap(e); }
+        if (chunk.done) break;
+        arm();
+        buf += dec.decode(chunk.value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') { if (inThink) onDelta('</think>'); return; }
+          let j; try { j = JSON.parse(data); } catch { continue; }
+          if (j.error) { const e = new Error(j.error.message || JSON.stringify(j.error)); e.status = +j.error.code || +j.error.status || 0; throw e; }
+          const ch = j.choices?.[0] || {};
+          if (ch.finish_reason === 'error') { const e = new Error('Provider stopped with an error'); e.status = 502; throw e; }
+          const d = ch.delta || {};
+          const reason = d.reasoning || d.reasoning_content;
+          if (reason) { if (!inThink) { onDelta('<think>'); inThink = true; } onDelta(reason); }
+          if (d.content) { if (inThink) { onDelta('</think>\n'); inThink = false; } onDelta(d.content); }
+        }
       }
-    }
-    if (inThink) onDelta('</think>');
+      if (inThink) onDelta('</think>');
+    } finally { clearTimeout(timer); }
   }
 
 
@@ -305,60 +329,107 @@
     const now = Date.now(), H = health();
     let list = (S.settings.models || []).map(m => Object.assign({}, m, { score: score(m) }));
     if (S.settings.autoFree || (H.__credits || 0) > now) { const fr = list.filter(m => m.free); if (fr.length) list = fr; }
+    if ((H.__freeBlock || 0) > now) { const paid = list.filter(m => !m.free); if (paid.length) list = paid; }
     list.sort((a, b) => b.score - a.score);
     return list.map(m => Object.assign(m, { cool: (H[m.id]?.until || 0) > now ? H[m.id] : null }));
   }
   function classify(e) {
     const st = e.status || 0, msg = String(e.message || '').toLowerCase();
-    // Content/moderation blocks and bad keys are not availability problems: report them, don't hop models.
-    if (/moderation|flagged|content policy|safety/.test(msg)) return { fatal: true };
-    if (st === 401 || /invalid api key|no auth|unauthorized/.test(msg)) return { fatal: true };
-    if (st === 402 || /credit|insufficient|balance|quota exceeded|payment|billing/.test(msg)) return { kind: 'credits', ms: 30 * 60e3, label: 'out of credits' };
-    if (st === 429 || /rate.?limit|too many requests/.test(msg)) return /per.?day|daily/.test(msg) ? { kind: 'rate', ms: 6 * 3600e3, label: 'daily limit hit' } : { kind: 'rate', ms: 2 * 60e3, label: 'rate limited' };
-    if (/context|too long|maximum.*tokens|token limit/.test(msg)) return { kind: 'context', ms: 0, label: 'prompt too long for it' };
-    if (st === 404 || st === 403 || /not found|does not exist|no endpoints|unavailable|not a valid model|decommissioned|not supported/.test(msg) || (st === 400 && /model/.test(msg))) return { kind: 'gone', ms: 24 * 3600e3, label: 'not available' };
+    // Moderation blocks and a bad key aren't about one model: report them instead of hopping models.
+    if (/moderation|flagged|content policy|violat/.test(msg)) return { fatal: true };
+    if (st === 401 || /invalid api key|no auth|unauthorized|user not found|missing authentication/.test(msg)) return { fatal: true };
+    if (e.empty) return { kind: 'empty', ms: 5 * 60e3, label: 'sent an empty reply' };
+    if (e.slow) return { kind: 'slow', ms: 10 * 60e3, label: 'stopped responding' };
+    if (!st && /failed to fetch|networkerror|load failed|network/.test(msg)) return { kind: 'net', ms: 0, label: 'network error' };
+    if (/free-models-per-day|free.*per.?day/.test(msg)) return { kind: 'freeday', ms: 6 * 3600e3, label: 'daily free limit reached', scope: 'free' };
+    if (/free-models-per-min/.test(msg)) return { kind: 'freemin', ms: 70e3, label: 'free per-minute limit', scope: 'free' };
+    const afford = msg.match(/can only afford (\d+)/);
+    if (afford) return { kind: 'credits', ms: 30 * 60e3, label: 'not enough credits', afford: +afford[1] };
+    if (st === 402 || /credit|insufficient|balance|quota exceeded|payment required|billing/.test(msg)) return { kind: 'credits', ms: 30 * 60e3, label: 'out of credits' };
+    if (st === 429 || /rate.?limit|too many requests|overloaded/.test(msg)) return /per.?day|daily/.test(msg) ? { kind: 'rate', ms: 6 * 3600e3, label: 'daily limit hit' } : { kind: 'rate', ms: 2 * 60e3, label: 'rate limited' };
+    if (/data policy|privacy|publication/.test(msg)) return { kind: 'policy', ms: 3600e3, label: 'blocked by your privacy settings' };
+    if (/context|too long|maximum.*tokens|token limit|reduce the length/.test(msg)) return { kind: 'context', ms: 0, label: 'prompt too long for it' };
+    if (st === 404 || /not found|does not exist|no endpoints|not a valid model|decommissioned|deprecated|no longer available/.test(msg) || (st === 400 && /model/.test(msg))) return { kind: 'gone', ms: 24 * 3600e3, label: 'not available' };
+    if (st === 403) return { kind: 'denied', ms: 6 * 3600e3, label: 'no access' };
     return { kind: 'down', ms: 5 * 60e3, label: st ? 'error ' + st : 'no response' };
   }
   function markHealth(id, k) {
     const H = health();
-    if (k.ms) H[id] = { until: Date.now() + k.ms, label: k.label };
+    if (k.ms) H[id] = { until: Date.now() + k.ms, label: k.label, kind: k.kind };
     if (k.kind === 'credits') H.__credits = Date.now() + k.ms;
     save(); renderAutoOrder();
   }
   function markGood(m) {
     const H = health(); delete H[m.id];
-    if (!m.free) delete H.__credits;
+    if (!m.free) delete H.__credits; else delete H.__freeBlock;
     save();
   }
   const short = id => id.split('/').pop().replace(/:free$/, ' (free)');
   let autoCurrent = null;
+  const TIPS = {
+    credits: 'Add credits with your provider, or turn on "Only use free models".',
+    freeday: 'Your provider\'s daily free-model limit is used up. It resets daily, and adding a small credit balance usually raises it.',
+    freemin: 'Free models are limited per minute. Wait a minute and try again.',
+    policy: 'On OpenRouter, open Settings → Privacy and allow the data policies free models need (e.g. "Free model publication").',
+    gone: 'Tap "Fetch model list" to refresh which models exist.',
+    net: 'Check your internet connection and the Base URL.',
+    rate: 'Rate limited. Wait a minute and try again.',
+    denied: 'Your key doesn\'t have access to these models.'
+  };
+  function summarize(fails) {
+    const by = {};
+    for (const f of fails) (by[f.k.kind] = by[f.k.kind] || { label: f.k.label, n: 0, ids: [] }), by[f.k.kind].n++, by[f.k.kind].ids.push(short(f.id));
+    return Object.entries(by).sort((a, b) => b[1].n - a[1].n);
+  }
   async function runAuto(messages, onDelta, hooks = {}) {
     if (!(S.settings.models || []).length || S.settings.modelsFor !== base()) await fetchModels(true);
-    let cands = autoList().filter(m => !m.cool);
-    if (!cands.length) cands = autoList();
-    cands = cands.slice(0, 6);
-    if (!cands.length) throw new Error('No chat models found for this provider. Check your key, then tap Fetch model list.');
-    const notes = []; let lastErr = null;
-    for (const m of cands) {
+    const ranked = autoList();
+    if (!ranked.length) throw new Error('No chat models found for this provider. Check your key, then tap Fetch model list.');
+    // Every model gets a turn: healthy ones first (best → worst), then benched ones as a last resort.
+    const queue = [...ranked.filter(m => !m.cool), ...ranked.filter(m => m.cool && m.cool.kind !== 'gone')];
+    const fails = []; let netFails = 0, skipped = 0;
+    const H = health();
+    for (let i = 0; i < queue.length; i++) {
+      const m = queue[i];
+      const now = Date.now();
+      if (!m.free && (H.__credits || 0) > now && !S.settings.autoFree && fails.some(f => f.k.kind === 'credits' && !f.k.afford)) { skipped++; continue; }
+      if (m.free && (H.__freeBlock || 0) > now) { skipped++; continue; }
       autoCurrent = m.id; updateStatus(); renderAutoOrder();
       hooks.onModel && hooks.onModel(m.id);
-      if (notes.length) hooks.onReset && hooks.onReset();
+      hooks.onReset && hooks.onReset();
+      hooks.onProgress && hooks.onProgress(`Trying ${i + 1} of ${queue.length}: ${short(m.id)}`);
+      let got = 0;
       try {
-        await runCloud(messages, onDelta, m.id);
-        markGood(m); hooks.onNote && hooks.onNote(notes.join(' · '));
+        await runCloud(messages, d => { if (!/^<\/?think>/.test(d)) got += d.trim().length; onDelta(d); }, m.id, m._maxTok);
+        if (!got) { const e = new Error('Empty reply'); e.empty = true; throw e; }
+        markGood(m);
+        hooks.onProgress && hooks.onProgress('');
+        const sum = summarize(fails);
+        hooks.onNote && hooks.onNote(fails.length ? `${fails.length} skipped first (` + sum.map(([, v]) => `${v.n} ${v.label}`).join(', ') + ')' : '');
         return m.id;
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         const k = classify(e);
         if (k.fatal) throw e;
+        // "You can only afford N tokens": retry the same model once with a smaller reply budget.
+        if (k.afford && k.afford >= 200 && !m._maxTok) { m._maxTok = Math.max(150, k.afford - 50); i--; continue; }
+        if (k.scope === 'free') { H.__freeBlock = Date.now() + k.ms; save(); }
+        if (k.kind === 'credits') { H.__credits = Date.now() + k.ms; save(); }
         markHealth(m.id, k);
-        notes.push(`${short(m.id)} ${k.label}`);
-        hooks.onNote && hooks.onNote(notes.join(' · '));
-        lastErr = e;
-        toast(`${short(m.id)}: ${k.label}. Switching…`);
+        fails.push({ id: m.id, k, err: e });
+        netFails = k.kind === 'net' ? netFails + 1 : 0;
+        if (netFails >= 3) break; // it's the connection, not the models
+        if (fails.length % 5 === 1) toast(`${short(m.id)}: ${k.label}. Trying the next model…`);
       }
     }
-    throw new Error(`Auto tried ${cands.length} models and none answered. Last error: ${friendlyErr(lastErr)}`);
+    hooks.onProgress && hooks.onProgress('');
+    const sum = summarize(fails);
+    const lines = sum.map(([kind, v]) => `• ${v.n} ${v.label}${v.n <= 3 ? ' (' + v.ids.join(', ') + ')' : ''}${TIPS[kind] ? '\n  ↳ ' + TIPS[kind] : ''}`);
+    if (skipped) lines.push(`• ${skipped} skipped (no credits or free limit reached)`);
+    const head = netFails >= 3 ? 'Auto stopped: the network failed 3 times in a row.' : (skipped ? `Auto tried ${fails.length} models and skipped ${skipped} it knew would fail. None answered.` : `Auto tried all ${fails.length} models and none answered.`);
+    const last = fails.at(-1);
+    const out = new Error(head + '\n' + lines.join('\n') + (last ? `\n\nLast error from ${short(last.id)}: ${String(last.err.message || last.err).slice(0, 300)}` : ''));
+    out.summary = true; throw out;
   }
 
   /* ---------------- on-device engine (WebLLM / WebGPU) ---------------- */
