@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#0c0e10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kovert Lab">
+<title>Kovert Lab</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn" id="btnChats" aria-label="Chats">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+  </button>
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div>
+      <div class="name">Kovert Lab</div>
+      <div class="status" id="engineStatus">Not configured</div>
+    </div>
+  </div>
+  <button class="icon-btn" id="btnNew" aria-label="New chat">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</header>
+
+<main>
+  <!-- CHAT -->
+  <section class="view active" id="view-chat">
+    <div class="msgs" id="msgs"></div>
+    <div class="composer">
+      <div class="chips" id="chips"></div>
+      <div class="row">
+        <textarea id="input" rows="1" placeholder="Ask, or paste asm / pseudocode…"></textarea>
+        <button class="send" id="btnSend" aria-label="Send">
+          <svg viewBox="0 0 24 24" class="i-send"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ANALYZE -->
+  <section class="view" id="view-analyze">
+    <div class="pad">
+      <label class="drop" id="drop">
+        <input type="file" id="fileIn" hidden>
+        <strong>Open a binary</strong>
+        <span>PE (.exe .dll .sys), ELF, Mach-O, or any blob. It stays on this phone.</span>
+      </label>
+      <div id="fileInfo" class="card hidden"></div>
+
+      <nav class="subtabs hidden" id="subtabs">
+        <button data-sub="headers" class="on">Headers</button>
+        <button data-sub="imports">Imports</button>
+        <button data-sub="strings">Strings</button>
+        <button data-sub="hex">Hex</button>
+        <button data-sub="disasm">Disasm</button>
+      </nav>
+
+      <div class="sub on" id="sub-headers"></div>
+      <div class="sub" id="sub-imports"></div>
+
+      <div class="sub" id="sub-strings">
+        <div class="ctl">
+          <input id="strFilter" placeholder="Filter (regex ok)" autocapitalize="off" autocorrect="off">
+          <label class="mini">Min <input id="strMin" type="number" value="5" min="3" max="64" inputmode="numeric"></label>
+        </div>
+        <div class="meta" id="strMeta"></div>
+        <pre class="out" id="strOut"></pre>
+        <button class="ghost" data-send="strings">Send strings to AI</button>
+      </div>
+
+      <div class="sub" id="sub-hex">
+        <div class="ctl">
+          <input id="hexOff" placeholder="Offset e.g. 0x400" autocapitalize="off" autocorrect="off">
+          <button class="small" id="hexGo">Go</button>
+          <button class="small" id="hexPrev">◀</button>
+          <button class="small" id="hexNext">▶</button>
+        </div>
+        <pre class="out" id="hexOut"></pre>
+        <button class="ghost" data-send="hex">Send this page to AI</button>
+      </div>
+
+      <div class="sub" id="sub-disasm">
+        <div class="ctl wrap">
+          <input id="dsAddr" placeholder="Address e.g. 0x1000" autocapitalize="off" autocorrect="off">
+          <select id="dsKind">
+            <option value="off">File offset</option>
+            <option value="rva">RVA</option>
+            <option value="va">VA</option>
+          </select>
+          <select id="dsArch">
+            <option value="auto">Auto arch</option>
+            <option value="x64">x86-64</option>
+            <option value="x86">x86-32</option>
+            <option value="arm64">ARM64</option>
+            <option value="arm">ARM</option>
+            <option value="thumb">Thumb</option>
+          </select>
+          <label class="mini">Insns <input id="dsCount" type="number" value="80" min="1" max="2000" inputmode="numeric"></label>
+          <button class="small" id="dsGo">Disassemble</button>
+          <button class="small" id="dsEntry">Entry point</button>
+        </div>
+        <pre class="out" id="dsOut"></pre>
+        <button class="ghost" data-send="disasm">Send disassembly to AI</button>
+      </div>
+
+      <details class="card paste">
+        <summary>Disassemble pasted bytes</summary>
+        <textarea id="pasteBytes" rows="3" placeholder="48 89 5C 24 08 57 48 83 EC 20 …" autocapitalize="off" autocorrect="off"></textarea>
+        <div class="ctl wrap">
+          <input id="pasteBase" placeholder="Base address (0x0)" autocapitalize="off">
+          <select id="pasteArch">
+            <option value="x64">x86-64</option><option value="x86">x86-32</option>
+            <option value="arm64">ARM64</option><option value="arm">ARM</option><option value="thumb">Thumb</option>
+          </select>
+          <button class="small" id="pasteGo">Disassemble</button>
+        </div>
+        <pre class="out" id="pasteOut"></pre>
+        <button class="ghost" data-send="paste">Send to AI</button>
+      </details>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="view" id="view-settings">
+    <div class="pad">
+      <h2>Model</h2>
+      <div class="seg" id="engineSeg">
+        <button data-engine="cloud">API endpoint</button>
+        <button data-engine="device">On this phone</button>
+      </div>
+
+      <div id="cloudBox" class="card">
+        <label>Provider
+          <select id="preset"></select>
+        </label>
+        <label>Base URL
+          <input id="baseUrl" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/v1">
+        </label>
+        <label>API key <small>(stored only in this browser)</small>
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+        </label>
+        <label>Model
+          <input id="model" list="modelList" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="provider/model-name">
+          <datalist id="modelList"></datalist>
+        </label>
+        <div class="ctl">
+          <button class="small" id="btnFetchModels">Fetch model list</button>
+          <button class="small" id="btnTest">Test</button>
+        </div>
+        <div class="meta" id="cloudMsg"></div>
+      </div>
+
+      <div id="deviceBox" class="card hidden">
+        <p class="note" id="gpuNote">Checking WebGPU…</p>
+        <label>Model
+          <select id="deviceModel"></select>
+        </label>
+        <div class="ctl">
+          <button class="small" id="btnLoad">Download &amp; load</button>
+          <button class="small" id="btnUnload">Unload</button>
+        </div>
+        <div class="bar"><i id="loadBar"></i></div>
+        <div class="meta" id="loadMsg"></div>
+      </div>
+
+      <h2>Behavior</h2>
+      <div class="card">
+        <label>System prompt
+          <textarea id="sysPrompt" rows="7"></textarea>
+        </label>
+        <button class="small" id="btnResetPrompt">Reset to default</button>
+        <div class="grid2">
+          <label>Temperature <input id="temp" type="number" step="0.05" min="0" max="2" inputmode="decimal"></label>
+          <label>Max output tokens <input id="maxTok" type="number" min="64" max="32000" inputmode="numeric"></label>
+          <label>Context budget (chars) <input id="ctxChars" type="number" min="4000" max="400000" inputmode="numeric"></label>
+        </div>
+      </div>
+
+      <h2>Data</h2>
+      <div class="card">
+        <div class="ctl wrap">
+          <button class="small" id="btnExport">Export chats (JSON)</button>
+          <label class="small btnlike">Import<input type="file" id="importIn" accept="application/json" hidden></label>
+          <button class="small danger" id="btnWipe">Erase everything</button>
+        </div>
+        <p class="note">Chats, settings and your key live in this browser's storage. Nothing is sent anywhere except to the model endpoint you choose.</p>
+      </div>
+      <p class="foot">Kovert Lab · made by kovert7554</p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs">
+  <button data-view="chat" class="on"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Chat</button>
+  <button data-view="analyze"><svg viewBox="0 0 24 24"><path d="M9 4H5v16h4M15 4h4v16h-4M9 9l3 3-3 3M15 9l-3 3 3 3"/></svg>Analyze</button>
+  <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
+</nav>
+
+<aside class="drawer" id="drawer">
+  <div class="drawer-in">
+    <div class="drawer-head"><strong>Chats</strong><button class="icon-btn" id="btnCloseDrawer" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <input id="chatSearch" placeholder="Search chats" autocapitalize="off">
+    <ul id="chatList"></ul>
+  </div>
+</aside>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script src="marked.umd.js"></script>
+<script src="purify.min.js"></script>
+<script src="re.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
